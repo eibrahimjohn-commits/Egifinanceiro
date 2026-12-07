@@ -10,7 +10,7 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { db } from "./firebase";
-import { todayISO, valorDevidoDoPedido, valorPagoDoPedido, saldoDoPedido, calcularValorDevido, FORMAS_RECEBIMENTO_IMEDIATO } from "./constants";
+import { todayISO, valorDevidoDoPedido, valorPagoDoPedido, saldoDoPedido, calcularValorDevido, calcularValorDevidoDosItens, itemTemValorFinal, FORMAS_RECEBIMENTO_IMEDIATO } from "./constants";
 import { registrarLog } from "./auditoria";
 
 const pedidosRef = collection(db, "pedidos");
@@ -190,7 +190,12 @@ export async function registrarBaixa(pedidoId, pedidoAtual, baixa) {
       numFolhas: baixa.numFolhas,
       prazoUltimoCheque: baixa.prazoUltimoCheque,
       parcelas: baixa.parcelas,
-    } : {}),
+    } : Array.isArray(baixa.parcelas) ? { parcelas: baixa.parcelas } : {}),
+    // Cheque pago junto em vários pedidos: as folhas (cheques reais, valores
+    // intactos) ficam gravadas só no pagamento marcado com folhasJuntas; os
+    // demais pagamentos do mesmo cheque ficam com parcelas vazias, pra cada
+    // cheque aparecer uma única vez (cheques a compensar, cheque devolvido).
+    ...(baixa.folhasJuntas ? { folhasJuntas: true } : {}),
   });
 
   const novoValorPago = pedidoAtual.calculoAoVivo
@@ -217,7 +222,7 @@ async function recalcularEGravar(pedidoId, pedidoAtualizado, camposExtras) {
   // porque agora os itens/pagamentos dele refletem a realidade conferida.
   const aoVivo = { ...pedidoAtualizado, calculoAoVivo: true };
   const valorBruto = (aoVivo.itens || []).reduce((s, it) => s + (Number(it.valor) || 0), 0);
-  const valorDevido = calcularValorDevido(valorBruto, aoVivo.desconto);
+  const valorDevido = calcularValorDevidoDosItens(aoVivo.itens, aoVivo.desconto);
   const valorPago = valorPagoDoPedido(aoVivo);
   const status = valorPago >= valorDevido - 0.01 ? "pago" : "aberto";
   await updateDoc(doc(db, "pedidos", pedidoId), {
@@ -251,7 +256,13 @@ export async function editarItemPedido(pedidoId, pedidoAtual, itemIndex, camposE
 
   const novoValor = camposEditados.valor !== undefined ? Number(camposEditados.valor) || 0 : itemAtual.valor;
   const novaData = camposEditados.data !== undefined ? camposEditados.data : itemAtual.data;
-  itens[itemIndex] = { ...itemAtual, valor: novoValor, data: novaData };
+  // Compra com "valor com desconto" digitado à mão: se o valor bruto muda, o
+  // valor final acompanha na mesma proporção (mantém o desconto implícito).
+  const itemEditado = { ...itemAtual, valor: novoValor, data: novaData };
+  if (itemTemValorFinal(itemAtual) && Number(itemAtual.valor) > 0 && novoValor !== itemAtual.valor) {
+    itemEditado.valorFinal = Number((Number(itemAtual.valorFinal) * novoValor / Number(itemAtual.valor)).toFixed(2));
+  }
+  itens[itemIndex] = itemEditado;
 
   const descricaoPartes = [];
   if (camposEditados.valor !== undefined && novoValor !== itemAtual.valor) descricaoPartes.push(`valor ${itemAtual.valor} → ${novoValor}`);
@@ -311,7 +322,9 @@ export async function editarPagamento(pedidoId, pedidoAtual, pagamentoIndex, cam
   // valores redistribuídos na mesma proporção, a última absorve o arredondamento)
   // — senão o valor do pagamento e a soma das folhas ficariam desencontrados.
   let parcelasAjustadas = pagamentoAtual.parcelas;
-  if (pagamentoAtual.parcelas?.length && novoValor !== pagamentoAtual.valor) {
+  // (Exceto no pagamento que guarda as folhas de um cheque pago junto em vários
+  // pedidos: ali as folhas são os cheques reais e não acompanham o valor.)
+  if (pagamentoAtual.parcelas?.length && !pagamentoAtual.folhasJuntas && novoValor !== pagamentoAtual.valor) {
     const somaAntiga = pagamentoAtual.parcelas.reduce((s, p) => s + (Number(p.valor) || 0), 0);
     let acumulado = 0;
     parcelasAjustadas = pagamentoAtual.parcelas.map((p, i, arr) => {

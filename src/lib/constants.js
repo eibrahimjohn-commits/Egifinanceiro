@@ -265,6 +265,32 @@ export function calcularValorDevido(valorBruto, descontoTexto) {
   return Number(valorBruto) * (1 - percent / 100);
 }
 
+// Uma compra (item) pode ter um "valorFinal" informado à mão: o valor já com
+// desconto, digitado no lançamento do pedido. Quando existe, ele manda sobre o
+// percentual de desconto do pedido, só pra aquela compra. Sem ele, vale o
+// percentual do pedido (comportamento de sempre).
+export function itemTemValorFinal(it) {
+  const f = it?.valorFinal;
+  return f !== undefined && f !== null && f !== "" && Number.isFinite(Number(f));
+}
+
+// Valor de UMA compra já com desconto.
+export function valorItemComDesconto(pedido, it) {
+  if (itemTemValorFinal(it)) return Number(it.valorFinal);
+  return calcularValorDevido(it?.valor, pedido?.desconto);
+}
+
+// Valor devido de uma lista de compras: soma o valor final de cada uma. Sem
+// nenhum valor final manual, usa a mesma conta de antes (soma bruta x desconto)
+// pra não mudar nenhum número já existente.
+export function calcularValorDevidoDosItens(itens, descontoTexto) {
+  const lista = itens || [];
+  if (!lista.some(itemTemValorFinal)) {
+    return calcularValorDevido(lista.reduce((s, it) => s + (Number(it.valor) || 0), 0), descontoTexto);
+  }
+  return lista.reduce((s, it) => s + valorItemComDesconto({ desconto: descontoTexto }, it), 0);
+}
+
 // Opções fixas de prazo — o valor salvo continua sendo um número de dias
 // (o "prazo final" da condição), pra não quebrar nada que já lê esse campo
 // (atraso, previsão de recebimento em 30 dias etc.)
@@ -371,8 +397,7 @@ export function descontoAplicavelAoPedido(descontoPadrao, pagamentoAVista) {
 // efeito colateral de deploy.
 export function valorDevidoDoPedido(p) {
   if (p.calculoAoVivo && p.itens?.length > 0) {
-    const bruto = p.itens.reduce((s, it) => s + (Number(it.valor) || 0), 0);
-    return calcularValorDevido(bruto, p.desconto);
+    return calcularValorDevidoDosItens(p.itens, p.desconto);
   }
   return Number(p.valorDevido ?? p.valor) || 0;
 }

@@ -14,6 +14,8 @@ import {
   prazoPadraoUltimoCheque,
   redistribuirDatasCheque,
   calcularValorDevido,
+  parseDescontoPercent,
+  itemTemValorFinal,
   podeIrDireitoParaRecebidos,
   OPCOES_PRAZO,
   idPrazoAtual,
@@ -42,8 +44,10 @@ const CLIENTE_VAZIO = {
   observacao: "",
 };
 
+// valorFinal: "valor com desconto" digitado à mão ("" = calculado sozinho
+// a partir do desconto do cliente).
 function novoItem() {
-  return { valor: "", data: todayISO() };
+  return { valor: "", valorFinal: "", data: todayISO() };
 }
 
 function novaForma() {
@@ -351,7 +355,20 @@ export default function Pedidos() {
     }));
   const avaliacaoAVista = avaliarPagamentoAVista(formasParaDesconto, itens[0]?.data || todayISO());
   const descontoDoPedido = descontoAplicavelAoPedido(cliente.descontoPadrao, avaliacaoAVista.aVista);
-  const valorEsperado = calcularValorDevido(valorTotalPedido, descontoDoPedido);
+  // "Valor com desconto" de cada compra: o que foi digitado à mão, ou — sem
+  // nada digitado — o valor com o desconto do cliente (se esse pedido leva).
+  const percentualDoPedido = parseDescontoPercent(descontoDoPedido);
+  const valorAutoDoItem = (it) => (Number(it.valor) || 0) * (1 - percentualDoPedido / 100);
+  const valorComDescontoDoItem = (it) => (itemTemValorFinal(it) ? Number(it.valorFinal) : valorAutoDoItem(it));
+  const algumValorFinalManual = itens.some(itemTemValorFinal);
+  // Sem nenhum valor manual mantém a conta de sempre (soma bruta x desconto).
+  const valorEsperado = algumValorFinalManual
+    ? itens.reduce((s, it) => s + valorComDescontoDoItem(it), 0)
+    : calcularValorDevido(valorTotalPedido, descontoDoPedido);
+  // Valor com desconto informado à mão menor que o bruto também é desconto:
+  // vale a mesma regra do desconto do cliente (sem folga de 5% por cima).
+  const pedidoTemDesconto = Boolean(descontoDoPedido) || valorEsperado < valorTotalPedido - 0.005;
+  const itemFinalMaiorQueBruto = (it) => itemTemValorFinal(it) && Number(it.valorFinal) > (Number(it.valor) || 0) + 0.005;
 
   // Valor "de verdade" de uma forma de pagamento: se "preencher automático"
   // está marcado, não é o que está guardado em f.valor/f.valorTotal (que fica
@@ -373,7 +390,7 @@ export default function Pedidos() {
   const diferenca = valorEsperado - valorAlocado;
   // Falta até a margem (0,5%; só 1 centavo se o pedido tem desconto) conta como
   // "bate". Sobra além de 1 centavo não: é pagamento a mais, vira "A ver".
-  const margemFalta = descontoDoPedido ? 0.01 : valorEsperado * 0.005;
+  const margemFalta = pedidoTemDesconto ? 0.01 : valorEsperado * 0.005;
   const margemOk = diferenca <= margemFalta && diferenca >= -0.01;
 
   // Pra onde o pedido vai ao ser lançado — usado tanto na mensagem exibida
@@ -390,7 +407,7 @@ export default function Pedidos() {
       .filter((x) => x.valor > 0);
     const pago = usadas.filter((x) => FORMAS_RECEBIMENTO_IMEDIATO.includes(x.tipo)).reduce((s, x) => s + x.valor, 0);
     const pctAberto = valorEsperado > 0 ? ((valorEsperado - pago) / valorEsperado) * 100 : 0;
-    const temDesconto = !!descontoDoPedido;
+    const temDesconto = pedidoTemDesconto;
     const pagouAMais = pago - valorEsperado > 0.01;
     const toleranciaPct = temDesconto ? (valorEsperado > 0 ? (0.01 / valorEsperado) * 100 : 0) : 5.0001;
     const quitado = !pagouAMais && podeIrDireitoParaRecebidos(pctAberto, usadas, toleranciaPct);
@@ -407,6 +424,15 @@ export default function Pedidos() {
     }
     if (valorTotalPedido <= 0) {
       mostrarToast("Informe ao menos um valor de pedido");
+      return;
+    }
+    const itemInvalido = itens.find((it) => itemTemValorFinal(it) && Number(it.valorFinal) < 0);
+    if (itemInvalido) {
+      mostrarToast("O valor com desconto não pode ser negativo");
+      return;
+    }
+    if (itens.some(itemFinalMaiorQueBruto)) {
+      mostrarToast("O valor com desconto não pode ser maior que o valor do pedido");
       return;
     }
     const formaContaTerceirosSemDescricao = formas.find((f) => f.tipo === "conta_terceiros" && !f.descricao?.trim());
@@ -466,7 +492,7 @@ export default function Pedidos() {
       const faltante = valorEsperado - totalAlocado;
       // Pedido com desconto não tem margem de 0,5% pra "perdoar" diferença
       // (seria desconto sobre desconto): qualquer falta vira vale.
-      const margem = descontoDoPedido ? 0.01 : valorEsperado * 0.005;
+      const margem = pedidoTemDesconto ? 0.01 : valorEsperado * 0.005;
       let avisoVale = null;
       if (faltante > margem) {
         const valorVale = Number(faltante.toFixed(2));
@@ -499,7 +525,11 @@ export default function Pedidos() {
         clienteEstado: cliente.estado,
         clienteGrupo: cliente.grupo || "",
         clienteRepresentante: cliente.representante || "",
-        itens: itens.map((it) => ({ valor: Number(it.valor) || 0, data: it.data })),
+        itens: itens.map((it) => ({
+          valor: Number(it.valor) || 0,
+          data: it.data,
+          ...(itemTemValorFinal(it) ? { valorFinal: Number(Number(it.valorFinal).toFixed(2)) } : {}),
+        })),
         valor: valorTotalPedido,
         valorDevido: valorEsperado,
         valorPago,
@@ -758,24 +788,57 @@ export default function Pedidos() {
       <div className="card">
         <h2 className="card-title">Pedido</h2>
 
-        {itens.map((it, i) => (
-          <div className="row" key={i} style={{ alignItems: "flex-end" }}>
-            <div className="field">
-              <label>Valor (R$) {itens.length > 1 ? `— pedido ${i + 1}` : ""}</label>
-              <input className="input" type="number" step="0.01" min="0" value={it.valor}
-                onChange={(e) => updateItem(i, "valor", e.target.value)} />
+        {itens.map((it, i) => {
+          const manual = itemTemValorFinal(it);
+          const valorAuto = valorAutoDoItem(it);
+          const temValor = Number(it.valor) > 0;
+          return (
+            <div className="row" key={i} style={{ alignItems: "flex-start", flexWrap: "wrap" }}>
+              <div className="field" style={{ flex: "1 1 130px" }}>
+                <label>Valor (R$) {itens.length > 1 ? `— pedido ${i + 1}` : ""}</label>
+                <input className="input" type="number" step="0.01" min="0" value={it.valor}
+                  onChange={(e) => updateItem(i, "valor", e.target.value)} />
+              </div>
+              <div className="field" style={{ flex: "1 1 130px" }}>
+                <label style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 6 }}>
+                  <span>Valor com desconto (R$)</span>
+                  {manual && (
+                    <button type="button" className="btn btn-ghost" style={{ fontSize: 11, padding: "0 6px", height: "auto", lineHeight: 1.4 }}
+                      title="Voltar a calcular sozinho pelo desconto do cliente"
+                      onClick={() => updateItem(i, "valorFinal", "")}>
+                      ↺ automático
+                    </button>
+                  )}
+                </label>
+                <input className="input" type="number" step="0.01" min="0"
+                  value={manual ? it.valorFinal : (temValor ? valorAuto.toFixed(2) : "")}
+                  placeholder="Automático"
+                  onChange={(e) => updateItem(i, "valorFinal", e.target.value)}
+                  style={manual ? { borderColor: "var(--grape)" } : undefined} />
+                <div style={{ fontSize: 11, marginTop: 3, color: itemFinalMaiorQueBruto(it) ? "var(--red)" : "var(--ink-soft)" }}>
+                  {itemFinalMaiorQueBruto(it)
+                    ? "Maior que o valor do pedido"
+                    : manual
+                    ? (temValor && itemTemValorFinal(it) && Number(it.valorFinal) < Number(it.valor)
+                      ? `Digitado à mão (−${((1 - Number(it.valorFinal) / Number(it.valor)) * 100).toFixed(2)}%)`
+                      : "Digitado à mão")
+                    : percentualDoPedido > 0
+                    ? `Automático (−${percentualDoPedido}% do cliente)`
+                    : "Automático (sem desconto)"}
+                </div>
+              </div>
+              <div className="field" style={{ flex: "1 1 150px" }}>
+                <label>Data</label>
+                <input className="input" type="date" value={it.data}
+                  onChange={(e) => updateItem(i, "data", e.target.value)} />
+              </div>
+              {itens.length > 1 && (
+                <button type="button" className="btn btn-ghost" style={{ marginTop: 22 }}
+                  onClick={() => removeItem(i)}>✕</button>
+              )}
             </div>
-            <div className="field">
-              <label>Data</label>
-              <input className="input" type="date" value={it.data}
-                onChange={(e) => updateItem(i, "data", e.target.value)} />
-            </div>
-            {itens.length > 1 && (
-              <button type="button" className="btn btn-ghost" style={{ marginBottom: 14 }}
-                onClick={() => removeItem(i)}>✕</button>
-            )}
-          </div>
-        ))}
+          );
+        })}
         <button type="button" className="btn btn-secondary" onClick={addItem} style={{ marginBottom: 6 }}>
           + Adicionar outro pedido
         </button>
@@ -785,6 +848,7 @@ export default function Pedidos() {
           {valorEsperado < valorTotalPedido - 0.01 && (
             <div style={{ fontSize: 13, color: "var(--ink-soft)" }}>
               Valor esperado com desconto: <strong>{formatCurrency(valorEsperado)}</strong>
+              {valorTotalPedido > 0 && ` (−${((1 - valorEsperado / valorTotalPedido) * 100).toFixed(2)}%)`}
             </div>
           )}
         </div>

@@ -10,7 +10,7 @@ import {
   formatCurrency, formatDate, todayISO, FORMAS_PAGAMENTO, CONTAS_PADRAO,
   pedidoEstaAtrasado, calcularPercentualAberto, tagResumoCliente, podeMoverParaRecebidos,
   calcularParcelasCheque, prazoPadraoUltimoCheque, redistribuirDatasCheque, valorDevidoDoPedido, valorPagoDoPedido, saldoDoPedido,
-  parseDescontoPercent, FORMAS_RECEBIMENTO_IMEDIATO, herdarCondicoesDoGrupo,
+  FORMAS_RECEBIMENTO_IMEDIATO, herdarCondicoesDoGrupo, valorItemComDesconto,
 } from "../lib/constants";
 
 const FORMAS_COM_CONTA = ["pix_ted", "deposito"];
@@ -127,7 +127,8 @@ function DetalheExpandido({
   onSetValorEditandoPagamento, onSetDataEditandoPagamento, onExcluirPagamento,
   confirmando, onAbrirConfirmar, onCancelarConfirmar, onConfirmarPixDeposito,
   contaConfirmar, setContaConfirmar, contaConfirmarId, setContaConfirmarId,
-  onMoverRecebidos, onMoverComissoes, somenteLeitura,
+  onMoverRecebidos, onMoverComissoes, somenteLeitura, ocultarResumo = false,
+  pagarTotal = false, onAbrirBaixaTotal,
 }) {
   const historico = g.pedidos
     .flatMap((p) => (p.pagamentos || []).map((pg, pagamentoIndex) => ({ ...pg, pedidoData: p.data, pedido: p, pagamentoIndex })))
@@ -140,12 +141,8 @@ function DetalheExpandido({
   // mostramos os dois e avisamos quando não batem, em vez de esconder a
   // diferença atrás de um único número que não bate com o que está na tela.
   const somaComprasListadas = g.pedidos.reduce((soma, p) => {
-    const percentDesconto = parseDescontoPercent(p.desconto);
     const itens = p.itens?.length ? p.itens : [{ valor: p.valor, data: p.data }];
-    return soma + itens.reduce((s, it) => {
-      const valorComDesconto = percentDesconto > 0 ? Number(it.valor) * (1 - percentDesconto / 100) : Number(it.valor);
-      return s + valorComDesconto;
-    }, 0);
+    return soma + itens.reduce((s, it) => s + valorItemComDesconto(p, it), 0);
   }, 0);
   const compraseDivergemDoOficial = Math.abs(somaComprasListadas - g.totalDevido) > 0.5;
 
@@ -212,6 +209,7 @@ function DetalheExpandido({
 
   return (
     <div style={{ padding: "0 4px 4px" }} onClick={(e) => e.stopPropagation()}>
+      {!ocultarResumo && (
       <div className="card" style={{ background: "var(--bg)" }}>
         <h3 style={{ fontSize: 14, marginBottom: 10 }}>Resumo do cliente</h3>
         <div style={{ display: "flex", gap: 20, flexWrap: "wrap", marginBottom: 12 }}>
@@ -262,6 +260,7 @@ function DetalheExpandido({
           </div>
         )}
       </div>
+      )}
 
       {!somenteLeitura && podeMoverParaRecebidos(g.percentual) && !pedidoBaixa && (
         g.representante ? (
@@ -283,7 +282,13 @@ function DetalheExpandido({
               Registrar pagamento de {formatCurrency(saldoDoPedido(pedidosComSaldo[0]))}
             </button>
           ) : (
-            pedidosComSaldo.map((p) => (
+            <>
+            <button type="button" className="btn btn-primary btn-block" style={{ marginBottom: 10 }}
+              onClick={() => onAbrirBaixaTotal(pedidosComSaldo)}>
+              Pagar total em aberto — {formatCurrency(pedidosComSaldo.reduce((s, p) => s + saldoDoPedido(p), 0))}
+              <span style={{ fontWeight: 400, fontSize: 12 }}> ({pedidosComSaldo.length} pedidos)</span>
+            </button>
+            {pedidosComSaldo.map((p) => (
               <div key={p.id} className="list-item" onClick={() => onAbrirBaixa(p, pedidosComSaldo)}>
                 <div>
                   <strong>{formatDate(p.data)}</strong>
@@ -293,14 +298,26 @@ function DetalheExpandido({
                 </div>
                 <span>→</span>
               </div>
-            ))
+            ))}
+            </>
           )}
         </div>
       )}
 
       {pedidoBaixa && (
         <div className="card" style={{ background: "var(--bg)" }}>
-          <h3 style={{ fontSize: 14, marginBottom: 10 }}>Registrar pagamento — pedido de {formatDate(pedidoBaixa.data)}</h3>
+          <h3 style={{ fontSize: 14, marginBottom: 10 }}>
+            {pagarTotal
+              ? `Pagar total em aberto — ${pedidosComSaldo.length} pedidos`
+              : `Registrar pagamento — pedido de ${formatDate(pedidoBaixa.data)}`}
+          </h3>
+          {pagarTotal && (
+            <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 10 }}>
+              O valor é dividido entre os pedidos em aberto, do mais antigo para o mais novo. Cada pedido
+              recebe um pagamento próprio, do tamanho do seu saldo.
+              {formaBaixa === "cheque" && " Nos cheques, as folhas ficam exatamente como você digitar, sem divisão por pedido: elas ficam gravadas inteiras no pedido mais antigo, e os demais pedidos recebem o valor com a referência."}
+            </div>
+          )}
           <div className="row">
             <div className="field">
               <label>Valor recebido</label>
@@ -400,8 +417,8 @@ function DetalheExpandido({
         <h3 style={{ fontSize: 14, marginBottom: 10 }}>Compras</h3>
         {g.pedidos.flatMap((p) => (p.itens?.length ? p.itens : [{ valor: p.valor, data: p.data }]).map((it, i) => {
           const editandoEsse = editandoItem?.pedido.id === p.id && editandoItem?.itemIndex === i;
-          const percentDesconto = parseDescontoPercent(p.desconto);
-          const valorComDesconto = percentDesconto > 0 ? Number(it.valor) * (1 - percentDesconto / 100) : Number(it.valor);
+          const valorComDesconto = valorItemComDesconto(p, it);
+          const temDescontoNoItem = Math.abs(valorComDesconto - Number(it.valor)) > 0.005;
           return (
             <div key={p.id + "_" + i} style={{ padding: "5px 0", borderBottom: "1px solid var(--border)" }}>
               {editandoEsse ? (
@@ -424,7 +441,7 @@ function DetalheExpandido({
                   <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <span style={{ textAlign: "right" }}>
                       <strong>{formatCurrency(valorComDesconto)}</strong>
-                      {percentDesconto > 0 && (
+                      {temDescontoNoItem && (
                         <div style={{ fontSize: 11, color: "var(--ink-soft)" }}>({formatCurrency(it.valor)})</div>
                       )}
                     </span>
@@ -666,6 +683,7 @@ export default function ValesRecebidos({ alvoAbrir, onAlvoConsumido } = {}) {
 
   const [pedidoBaixa, setPedidoBaixa] = useState(null);
   const [pedidosIrmaosComSaldo, setPedidosIrmaosComSaldo] = useState([]);
+  const [pagarTotal, setPagarTotal] = useState(false); // "Pagar total em aberto": quita todos os pedidos do cliente de uma vez
   const [valorBaixa, setValorBaixa] = useState("");
   const [dataBaixa, setDataBaixa] = useState(todayISO());
   const [formaBaixa, setFormaBaixa] = useState("pix_ted");
@@ -721,6 +739,7 @@ export default function ValesRecebidos({ alvoAbrir, onAlvoConsumido } = {}) {
       return novo;
     });
     setPedidoBaixa(null);
+    setPagarTotal(false);
     setConfirmando(null);
   }
 
@@ -880,6 +899,7 @@ export default function ValesRecebidos({ alvoAbrir, onAlvoConsumido } = {}) {
     // neles em vez de deixar o excesso "sobrando" só neste (o que fechava
     // um pedido e deixava o outro parado pra sempre, sem ir pra comissão).
     setPedidosIrmaosComSaldo(todosComSaldo.filter((p) => p.id !== pedido.id));
+    setPagarTotal(false);
     setValorBaixa(saldo.toFixed(2));
     setDataBaixa(todayISO());
     setFormaBaixa("pix_ted");
@@ -889,6 +909,17 @@ export default function ValesRecebidos({ alvoAbrir, onAlvoConsumido } = {}) {
     setPrazoUltimoChequeBaixa("");
     setDescricaoBaixa("");
     setParcelasBaixaManual(null);
+  }
+
+  // "Pagar total em aberto": abre o mesmo formulário de pagamento, já com a
+  // soma dos saldos de todos os pedidos em aberto do cliente. Ao confirmar, o
+  // valor é aplicado do pedido mais antigo para o mais novo (ver confirmarBaixa).
+  function abrirBaixaTotal(todosComSaldo) {
+    const ordenados = [...todosComSaldo].sort((a, b) => new Date(a.data) - new Date(b.data));
+    if (ordenados.length === 0) return;
+    abrirBaixa(ordenados[0], ordenados);
+    setValorBaixa(ordenados.reduce((s, p) => s + saldoDoPedido(p), 0).toFixed(2));
+    setPagarTotal(true);
   }
 
   function parcelasDaBaixa() {
@@ -956,22 +987,20 @@ export default function ValesRecebidos({ alvoAbrir, onAlvoConsumido } = {}) {
       conta: FORMAS_COM_CONTA.includes(formaBaixa) ? montarConta(contaBaixa, contaBaixaId) : null,
       ...(formaBaixa === "conta_terceiros" ? { descricao: descricaoBaixa.trim() } : {}),
     };
-    // Parcelas de cheque: no caso normal (sem dividir com outro pedido),
-    // respeita qualquer folha que o usuário tenha editado manualmente. Só
-    // quando o valor É dividido entre pedidos é que recalculamos as folhas
-    // a partir de cada valor aplicado — a edição manual foi feita em cima
-    // do total digitado e não tem como ser dividida de volta com sentido.
-    function comParcelas(dados, valor, recalcularDoZero) {
+    // Parcelas de cheque: sempre as folhas que a pessoa deixou no formulário
+    // (valores e datas exatamente como estão) — nunca recalculadas.
+    function comParcelas(dados) {
       if (!ehCheque) return dados;
-      const parcelas = recalcularDoZero ? calcularParcelasCheque(prazoUltimoChequeBaixa, numFolhasBaixa, valor) : parcelasDaBaixa();
-      return { ...dados, numFolhas: Number(numFolhasBaixa), prazoUltimoCheque: prazoUltimoChequeBaixa, parcelas };
+      return { ...dados, numFolhas: Number(numFolhasBaixa), prazoUltimoCheque: prazoUltimoChequeBaixa, parcelas: parcelasDaBaixa() };
     }
 
     // Sobrou valor além do que ESTE pedido deve, e tem outro pedido do mesmo
     // cliente em aberto: pergunta se aplica a diferença nele(s) — é
     // exatamente o caso de registrar de uma vez o total de dois pedidos.
     let aplicarNosIrmaos = false;
-    if (excedente > 0.01 && pedidosIrmaosComSaldo.length > 0) {
+    if (excedente > 0.01 && pedidosIrmaosComSaldo.length > 0 && pagarTotal) {
+      aplicarNosIrmaos = true; // "Pagar total em aberto": já é a intenção, sem perguntar
+    } else if (excedente > 0.01 && pedidosIrmaosComSaldo.length > 0) {
       aplicarNosIrmaos = window.confirm(
         `O valor digitado é ${formatCurrency(excedente)} maior que o saldo deste pedido (${formatCurrency(saldoPedidoAtual)}).
 
@@ -981,30 +1010,56 @@ export default function ValesRecebidos({ alvoAbrir, onAlvoConsumido } = {}) {
     }
 
     if (aplicarNosIrmaos) {
+      // Divide só o VALOR do pagamento entre os pedidos, do mais antigo pro mais
+      // novo, cada um até o seu saldo.
       let resto = valorDigitado;
+      const alvos = [];
       const valorNesteAgora = Math.min(resto, saldoPedidoAtual);
-      await registrarBaixa(pedidoBaixa.id, pedidoBaixa, { ...comParcelas(dadosBase, valorNesteAgora, true), valor: valorNesteAgora });
+      alvos.push({ pedido: pedidoBaixa, valor: valorNesteAgora });
       resto -= valorNesteAgora;
-
       const irmaosOrdenados = [...pedidosIrmaosComSaldo].sort((a, b) => new Date(a.data) - new Date(b.data));
       for (const irmao of irmaosOrdenados) {
         if (resto <= 0.01) break;
-        const saldoIrmao = saldoDoPedido(irmao);
-        const valorIrmao = Math.min(resto, saldoIrmao);
-        // eslint-disable-next-line no-await-in-loop -- baixas em sequência, uma depende da anterior já ter sido gravada
-        await registrarBaixa(irmao.id, irmao, { ...comParcelas(dadosBase, valorIrmao, true), valor: valorIrmao });
+        const valorIrmao = Math.min(resto, saldoDoPedido(irmao));
+        alvos.push({ pedido: irmao, valor: valorIrmao });
         resto -= valorIrmao;
+      }
+
+      // Cheque: as folhas NÃO são divididas nem recalculadas por pedido. Ficam
+      // inteiras, como digitadas, no primeiro pagamento; os outros pedidos
+      // recebem o valor sem folhas, só com a referência de onde o cheque está.
+      const parcelasInteiras = ehCheque ? parcelasDaBaixa() : null;
+      for (let i = 0; i < alvos.length; i++) {
+        const { pedido, valor } = alvos[i];
+        let dados = dadosBase;
+        if (ehCheque && alvos.length === 1) {
+          dados = comParcelas(dadosBase);
+        } else if (ehCheque && i === 0) {
+          dados = {
+            ...dadosBase,
+            numFolhas: parcelasInteiras.length,
+            prazoUltimoCheque: parcelasInteiras[parcelasInteiras.length - 1]?.data || prazoUltimoChequeBaixa,
+            parcelas: parcelasInteiras,
+            folhasJuntas: true,
+            descricao: `Cheque de ${formatCurrency(valorDigitado)} pago junto em ${alvos.length} pedidos — as folhas estão neste pagamento`,
+          };
+        } else if (ehCheque) {
+          dados = { ...dadosBase, parcelas: [], descricao: `Cheque pago junto — folhas no pedido de ${formatDate(alvos[0].pedido.data)}` };
+        }
+        // eslint-disable-next-line no-await-in-loop -- baixas em sequência, uma depende da anterior já ter sido gravada
+        await registrarBaixa(pedido.id, pedido, { ...dados, valor });
       }
       mostrarToast(resto > 0.01
         ? `Pagamento registrado! Sobrou ${formatCurrency(resto)} sem pedido em aberto desse cliente pra aplicar.`
         : "Pagamento registrado nos pedidos em aberto desse cliente!");
     } else {
-      await registrarBaixa(pedidoBaixa.id, pedidoBaixa, { ...comParcelas(dadosBase, valorDigitado, false), valor: valorDigitado });
+      await registrarBaixa(pedidoBaixa.id, pedidoBaixa, { ...comParcelas(dadosBase), valor: valorDigitado });
       mostrarToast("Pagamento registrado!");
     }
 
     setPedidoBaixa(null);
     setPedidosIrmaosComSaldo([]);
+    setPagarTotal(false);
     carregar({ silencioso: true });
   }
 
@@ -1249,7 +1304,8 @@ export default function ValesRecebidos({ alvoAbrir, onAlvoConsumido } = {}) {
                 <DetalheExpandido
                   g={g}
                   clientesPorId={clientesPorId} chequesDevolvidos={todosChequesDevolvidos}
-                  pedidoBaixa={pedidoBaixa} onAbrirBaixa={abrirBaixa} onCancelarBaixa={() => { setPedidoBaixa(null); setPedidosIrmaosComSaldo([]); }} onConfirmarBaixa={confirmarBaixa}
+                  pedidoBaixa={pedidoBaixa} onAbrirBaixa={abrirBaixa} onAbrirBaixaTotal={abrirBaixaTotal} pagarTotal={pagarTotal}
+                  onCancelarBaixa={() => { setPedidoBaixa(null); setPedidosIrmaosComSaldo([]); setPagarTotal(false); }} onConfirmarBaixa={confirmarBaixa}
                   valorBaixa={valorBaixa} setValorBaixa={setValorBaixa} dataBaixa={dataBaixa} setDataBaixa={setDataBaixa}
                   formaBaixa={formaBaixa} setFormaBaixa={setFormaBaixa}
                   numFolhasBaixa={numFolhasBaixa} setNumFolhasBaixa={setNumFolhasBaixa}
@@ -1298,21 +1354,37 @@ export default function ValesRecebidos({ alvoAbrir, onAlvoConsumido } = {}) {
               );
             })()}
             <div className="lista-grid">
-              {comissoesFiltradas.map((p) => (
-                <div key={p.id} className="list-item" onClick={() => toggleSelecaoComissao(p.id)}
-                  onContextMenu={(e) => { e.preventDefault(); alternarDestaque("comissao_" + p.id); }}
-                  style={{ alignItems: "center", background: destacados.has("comissao_" + p.id) ? "var(--yellow-light)" : "var(--card)" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <input type="checkbox" checked={selecionadosComissao.has(p.id)} onChange={() => toggleSelecaoComissao(p.id)} onClick={(e) => e.stopPropagation()} />
-                    <div>
-                      <strong>{clientesPorId[p.clienteId]?.nome || p.clienteNome}</strong>
-                      <div style={{ fontSize: 13, color: "var(--ink-soft)" }}>
-                        Rep: {representanteAtualDoPedido(p)} · {formatDate(p.data)} · {formatCurrency(p.valor)}
+              {comissoesFiltradas.map((p) => {
+                const chaveExp = "comissao_" + p.id;
+                const aberto = expandidos.has(chaveExp);
+                // Mesmo detalhe de Vales/Recebidos, mas só do pedido em questão
+                // (compras e pagamentos), em modo leitura.
+                const gPedido = agruparPorCliente([p], clientesPorId)[0];
+                return (
+                  <div key={p.id} className="card" style={{ padding: 14, background: destacados.has(chaveExp) ? "var(--yellow-light)" : "var(--card)" }}
+                    onContextMenu={(e) => { e.preventDefault(); alternarDestaque(chaveExp); }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, cursor: "pointer" }}
+                      onClick={() => toggleExpandido(chaveExp)}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                        <label style={{ display: "flex", alignItems: "center", padding: 6, margin: -6, cursor: "pointer" }}
+                          onClick={(e) => e.stopPropagation()} title="Selecionar para marcar a comissão como paga">
+                          <input type="checkbox" checked={selecionadosComissao.has(p.id)} onChange={() => toggleSelecaoComissao(p.id)} />
+                        </label>
+                        <div>
+                          <strong>{clientesPorId[p.clienteId]?.nome || p.clienteNome}</strong>
+                          <div style={{ fontSize: 13, color: "var(--ink-soft)" }}>
+                            Rep: {representanteAtualDoPedido(p)} · {formatDate(p.data)} · {formatCurrency(p.valor)}
+                          </div>
+                        </div>
                       </div>
+                      <span style={{ fontSize: 12, color: "var(--ink-soft)" }}>{aberto ? "▲" : "▼"}</span>
                     </div>
+                    {aberto && (
+                      <DetalheExpandido g={gPedido} clientesPorId={clientesPorId} somenteLeitura ocultarResumo />
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </>
         )
