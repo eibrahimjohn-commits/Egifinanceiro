@@ -7,7 +7,7 @@ import { lerHistoricoPedidos } from "../lib/importarHistorico";
 import { formatCurrency, formatDate, pedidoEstaAtrasado, linkWhatsAppInativo, linkWhatsAppConvite, saldoDoPedido, situacaoEmAbertoDoPedido, normalizarTelefone, ehTelefoneFixo, linkLigar, herdarCondicoesDoGrupo, STATUS_GRUPO_WHATSAPP, statusGrupoWhatsappDe, valorDevidoDoPedido } from "../lib/constants";
 import ClienteCadastroModal from "../components/ClienteCadastroModal";
 
-const DIAS_INATIVO = 60;
+const DIAS_INATIVO_PADRAO = 60; // quantos dias sem comprar até o cliente entrar em "inativos" (ajustável na tela)
 const DIAS_COOLDOWN_CONTATO = 14;
 
 export default function Analises({ onAbrirNoVales }) {
@@ -31,6 +31,17 @@ export default function Analises({ onAbrirNoVales }) {
     try { localStorage.setItem("egi-analise-ativa", v); } catch { /* sem storage, só não lembra */ }
   }
   const [expandidosInativos, setExpandidosInativos] = useState(new Set());
+  // Prazo sem comprar pra considerar o cliente inativo — escolhido na tela e
+  // lembrado no navegador. O texto fica separado do número pra dar pra apagar
+  // e digitar um valor novo sem o campo "pular".
+  const [diasInativoTexto, setDiasInativoTexto] = useState(() => {
+    try { return localStorage.getItem("egi-dias-inativo") || String(DIAS_INATIVO_PADRAO); } catch { return String(DIAS_INATIVO_PADRAO); }
+  });
+  const diasInativo = Number(diasInativoTexto) >= 1 ? Math.floor(Number(diasInativoTexto)) : DIAS_INATIVO_PADRAO;
+  function mudarDiasInativo(v) {
+    setDiasInativoTexto(v);
+    try { if (Number(v) >= 1) localStorage.setItem("egi-dias-inativo", String(Math.floor(Number(v)))); } catch { /* sem storage, só não lembra */ }
+  }
 
   function toggleExpandidoInativo(chave) {
     setExpandidosInativos((atual) => {
@@ -177,7 +188,7 @@ export default function Analises({ onAbrirNoVales }) {
 
   const atrasados = pedidos.filter((p) => pedidoEstaAtrasado(p, clientesEfetivosPorId[p.clienteId]));
 
-  // Clientes inativos: última compra há mais de 60 dias, sem vale em aberto
+  // Clientes inativos: última compra há mais de N dias (ajustável), sem vale em aberto
   const ultimaCompraPorCliente = {};
   pedidos.forEach((p) => {
     const atual = ultimaCompraPorCliente[p.clienteId];
@@ -348,7 +359,7 @@ export default function Analises({ onAbrirNoVales }) {
       // "Clientes sem contato ativo" em vez de ficar aqui
       if (telefonesAtivosDoGrupo(g).length === 0) return false;
       const dias = (hoje - new Date(g.ultimaCompra)) / 86400000;
-      if (dias < DIAS_INATIVO) return false;
+      if (dias < diasInativo) return false;
       // se já entramos em contato recentemente (e ninguém do grupo comprou depois
       // disso), não repete na lista até passar o prazo de reabordagem
       if (g.ultimoContatoGrupo) {
@@ -670,7 +681,7 @@ export default function Analises({ onAbrirNoVales }) {
         {analiseAtiva === "inativos" && (
         <div className="card" id="secao-inativos">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 14 }}>
-            <h2 className="card-title" style={{ marginBottom: 0 }}>Clientes inativos (+{DIAS_INATIVO} dias, sem pendências)</h2>
+            <h2 className="card-title" style={{ marginBottom: 0 }}>Clientes inativos (+{diasInativo} dias, sem pendências)</h2>
             <select className="input" style={{ width: "auto", padding: "6px 10px", fontSize: 12 }}
               value={ordenacaoInativos} onChange={(e) => setOrdenacaoInativos(e.target.value)}>
               <option value="nome_asc">Nome (A-Z)</option>
@@ -680,6 +691,20 @@ export default function Analises({ onAbrirNoVales }) {
               <option value="mediaCompra_desc">Valor médio (maior)</option>
               <option value="mediaCompra_asc">Valor médio (menor)</option>
             </select>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 14 }}>
+            <label htmlFor="dias-inativo" style={{ fontSize: 13, fontWeight: 600 }}>Sem comprar há mais de</label>
+            <input id="dias-inativo" className="input" type="number" min="1" step="1" inputMode="numeric"
+              style={{ width: 90, padding: "6px 10px", fontSize: 13 }}
+              value={diasInativoTexto} onChange={(e) => mudarDiasInativo(e.target.value)}
+              onBlur={() => { if (!(Number(diasInativoTexto) >= 1)) mudarDiasInativo(String(DIAS_INATIVO_PADRAO)); }} />
+            <span style={{ fontSize: 13 }}>dias</span>
+            {[30, 60, 90, 120, 180, 365].map((d) => (
+              <button key={d} type="button" className={d === diasInativo ? "btn btn-primary" : "btn btn-secondary"}
+                style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => mudarDiasInativo(String(d))}>
+                {d}
+              </button>
+            ))}
           </div>
           <div className="analises-lista">
             {gruposInativosOrdenados.length === 0 ? (

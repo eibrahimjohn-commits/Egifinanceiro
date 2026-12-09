@@ -115,7 +115,7 @@ function contribuicao30Dias(saldo, prazoDias) {
 function DetalheExpandido({
   g,
   clientesPorId = {}, chequesDevolvidos = [],
-  pedidoBaixa, onAbrirBaixa, onCancelarBaixa, onConfirmarBaixa,
+  pedidoBaixa: pedidoBaixaEmAndamento, onAbrirBaixa, onCancelarBaixa, onConfirmarBaixa,
   valorBaixa, setValorBaixa, dataBaixa, setDataBaixa, formaBaixa, setFormaBaixa,
   contaBaixa, setContaBaixa, contaBaixaId, setContaBaixaId,
   numFolhasBaixa, setNumFolhasBaixa, prazoUltimoChequeBaixa, setPrazoUltimoChequeBaixa,
@@ -130,6 +130,13 @@ function DetalheExpandido({
   onMoverRecebidos, onMoverComissoes, somenteLeitura, ocultarResumo = false,
   pagarTotal = false, onAbrirBaixaTotal,
 }) {
+  // O pagamento em andamento é um só na tela inteira; cada card só mostra o
+  // formulário se o pedido que está sendo pago for DELE. Sem isso, com dois
+  // clientes abertos ao mesmo tempo, o formulário aparecia espelhado nos dois
+  // (e confirmar num card pagava o pedido do outro).
+  const pedidoBaixa = pedidoBaixaEmAndamento && g.pedidos.some((p) => p.id === pedidoBaixaEmAndamento.id)
+    ? pedidoBaixaEmAndamento
+    : null;
   const historico = g.pedidos
     .flatMap((p) => (p.pagamentos || []).map((pg, pagamentoIndex) => ({ ...pg, pedidoData: p.data, pedido: p, pagamentoIndex })))
     .sort((a, b) => new Date(b.data) - new Date(a.data));
